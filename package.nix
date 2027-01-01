@@ -38,6 +38,7 @@ stdenv.mkDerivation {
 
   meta = {
     description = "GTK wallpaper setter for X11 and Wayland";
+    license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "wayxpapr";
   };

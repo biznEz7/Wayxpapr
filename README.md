@@ -161,3 +161,13 @@ it was built and it is installed, and GTK 4 otherwise. `--gtk 4` overrides that 
 - `src/wayland.c`: starting and replacing the wallpaper process on Wayland
 - `src/background.c`: that process, the built-in renderer
 - `src/layer-shell.c`: the Wayland protocols it uses
+
+## License
+
+Copyright (C) 2027 biznEz7
+
+Wayxpapr is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+It comes with no warranty. See [LICENSE](LICENSE) for the full text.
