@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wayxpapr
+Comment=Choose a wallpaper
+Exec=wayxpapr
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Utility;GTK;
+Keywords=wallpaper;background;nitrogen;
