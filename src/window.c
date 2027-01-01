@@ -41,7 +41,7 @@ typedef struct {
 
     GPtrArray *screens; /* of Screen */
     GPtrArray *files;   /* of char *, in the same order as the grid */
-    char *folder;
+    char *folder; /* NULL until one is chosen with Browse */
     char *selected;   /* "" when nothing is */
     gboolean changed; /* the user has picked something not yet applied */
     gboolean loading; /* code, not the user, is moving the controls */
@@ -333,6 +333,13 @@ static void make_preview(gpointer data, gpointer user_data)
     g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, show_preview, job, preview_job_free);
 }
 
+static const char *folder_hint(App *app)
+{
+    if (!app->folder)
+        return "Use Browse to choose your wallpaper folder";
+    return app->files->len == 0 ? "No images in this folder" : "";
+}
+
 /* Bring the preview, the status line and the Apply button up to date. */
 static void refresh(App *app)
 {
@@ -351,7 +358,8 @@ static void refresh(App *app)
 
     gboolean ready = *app->selected || job->wallpaper->mode == MODE_SOLID;
     gtk_widget_set_sensitive(app->apply, ready);
-    say(app, ready ? "" : "Pick a wallpaper");
+    gtk_widget_set_tooltip_text(app->apply, ready ? NULL : "Select an image first");
+    say(app, folder_hint(app));
     job->id = g_atomic_int_add(&app->preview_job, 1) + 1;
     g_thread_pool_push(app->preview_pool, job, NULL);
 }
@@ -451,8 +459,7 @@ static void add_cell(App *app, const char *path)
     g_thread_pool_push(app->thumb_pool, job, NULL);
 }
 
-/* keep is a file to list whatever its extension is, or NULL. */
-static void open_folder(App *app, const char *folder, const char *keep)
+static void open_folder(App *app, const char *folder)
 {
     g_atomic_int_inc(&app->generation);
     app->loading = TRUE;
@@ -483,8 +490,6 @@ static void open_folder(App *app, const char *folder, const char *keep)
         if (has_image_extension(name) && g_file_test(path, G_FILE_TEST_IS_REGULAR))
             g_ptr_array_add(app->files, g_steal_pointer(&path));
     }
-    if (keep && find_file(app, keep) < 0)
-        g_ptr_array_add(app->files, g_strdup(keep));
     g_ptr_array_sort(app->files, compare_names);
 
     for (guint i = 0; i < app->files->len; i++)
@@ -492,20 +497,24 @@ static void open_folder(App *app, const char *folder, const char *keep)
 #if !GTK4
     gtk_widget_show_all(app->grid);
 #endif
+    if (directory)
+        say(app, folder_hint(app));
 }
 
+/* Show an image, and select it if it is in the open folder. */
 static void choose(App *app, const char *file)
 {
     char *path = expand_path(file);
     g_free(app->selected);
     app->selected = path;
-    g_autofree char *folder = g_path_get_dirname(path);
-    if (g_strcmp0(folder, app->folder) != 0 || find_file(app, path) < 0)
-        open_folder(app, folder, path);
+    int index = find_file(app, path);
     app->loading = TRUE;
-    gtk_flow_box_select_child(
-        GTK_FLOW_BOX(app->grid),
-        gtk_flow_box_get_child_at_index(GTK_FLOW_BOX(app->grid), find_file(app, path)));
+    if (index >= 0)
+        gtk_flow_box_select_child(
+            GTK_FLOW_BOX(app->grid),
+            gtk_flow_box_get_child_at_index(GTK_FLOW_BOX(app->grid), index));
+    else
+        gtk_flow_box_unselect_all(GTK_FLOW_BOX(app->grid));
     app->loading = FALSE;
     refresh(app);
 }
@@ -565,39 +574,49 @@ static void on_option(App *app)
     }
 }
 
-static void choose_file(App *app, GFile *file)
+static void choose_folder(App *app, GFile *folder)
 {
-    g_autofree char *path = g_file_get_path(file);
-    if (path) {
-        app->changed = TRUE;
-        choose(app, path);
-    } else {
-        say(app, "That file isn't on this computer");
+    g_autofree char *path = g_file_get_path(folder);
+    if (!path) {
+        say(app, "That folder isn't on this computer");
+        return;
+    }
+    open_folder(app, path);
+
+    /* Remember it for next time, even if nothing is applied. */
+    g_autoptr(GError) error = NULL;
+    g_free(app->config->folder);
+    app->config->folder = g_strdup(path);
+    if (!config_save(app->config, app->config->path, &error)) {
+        g_autofree char *message =
+            g_strdup_printf("Can't remember this folder: %s", error->message);
+        say(app, message);
     }
 }
 
 #if NEW_DIALOGS
-static void on_file_chosen(GObject *dialog, GAsyncResult *result, gpointer data)
+static void on_folder_chosen(GObject *dialog, GAsyncResult *result, gpointer data)
 {
     App *app = data;
     g_autoptr(GError) error = NULL;
-    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(dialog), result, &error);
+    g_autoptr(GFile) folder =
+        gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(dialog), result, &error);
     if (!app->window)
         return;
-    if (file)
-        choose_file(app, file);
+    if (folder)
+        choose_folder(app, folder);
     else if (!g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED) &&
              !g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED))
         say(app, error->message);
 }
 #else
-static void on_file_response(GtkNativeDialog *dialog, int response, gpointer data)
+static void on_folder_response(GtkNativeDialog *dialog, int response, gpointer data)
 {
     App *app = data;
     if (response == GTK_RESPONSE_ACCEPT && app->window) {
-        g_autoptr(GFile) file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
-        if (file)
-            choose_file(app, file);
+        g_autoptr(GFile) folder = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        if (folder)
+            choose_folder(app, folder);
     }
     g_object_unref(dialog);
 }
@@ -605,31 +624,26 @@ static void on_file_response(GtkNativeDialog *dialog, int response, gpointer dat
 
 static void on_browse(App *app)
 {
-    const char *title = "Find a Wallpaper";
-    g_autoptr(GFile) start = g_file_new_for_path(app->folder);
-    GtkFileFilter *images = gtk_file_filter_new();
-    gtk_file_filter_set_name(images, "Images");
-    gtk_file_filter_add_mime_type(images, "image/*");
+    const char *title = "Choose a Wallpaper Folder";
+    g_autoptr(GFile) start =
+        g_file_new_for_path(app->folder ? app->folder : g_get_home_dir());
 #if NEW_DIALOGS
     GtkFileDialog *dialog = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dialog, title);
-    gtk_file_dialog_set_default_filter(dialog, images);
     gtk_file_dialog_set_initial_folder(dialog, start);
-    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL, on_file_chosen, app);
+    gtk_file_dialog_select_folder(dialog, GTK_WINDOW(app->window), NULL, on_folder_chosen, app);
     g_object_unref(dialog);
-    g_object_unref(images);
 #else
     GtkFileChooserNative *dialog = gtk_file_chooser_native_new(
-        title, GTK_WINDOW(app->window), GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
+        title, GTK_WINDOW(app->window), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, NULL,
+        NULL);
     gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
-    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), images);
 #if GTK4
-    g_object_unref(images);
     gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), start, NULL);
 #else
     gtk_file_chooser_set_current_folder_file(GTK_FILE_CHOOSER(dialog), start, NULL);
 #endif
-    g_signal_connect(dialog, "response", G_CALLBACK(on_file_response), app);
+    g_signal_connect(dialog, "response", G_CALLBACK(on_folder_response), app);
     gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
 #endif
 }
@@ -685,6 +699,9 @@ static void on_restore_finished(GObject *source, GAsyncResult *result, gpointer 
         apply_done(job, g_strdup_printf("Not applied: %s", note), FALSE);
         return;
     }
+    /* Another folder may have been chosen in the meantime. */
+    g_free(job->updated->folder);
+    job->updated->folder = g_strdup(app->config->folder);
     config_free(app->config);
     app->config = g_steal_pointer(&job->updated);
     if (!config_save(app->config, app->config->path, &error))
@@ -708,8 +725,6 @@ static void on_apply(App *app)
     ApplyJob *job = g_new0(ApplyJob, 1);
     job->app = app;
     job->updated = config_copy(app->config);
-    g_free(job->updated->folder);
-    job->updated->folder = g_strdup(app->folder);
     config_assign(job->updated, current_wallpaper(app));
 
     /* Go through --restore itself, so what you see now is what you get at login. */
@@ -745,23 +760,12 @@ static void on_destroy(App *app)
     g_atomic_int_inc(&app->preview_job);
 }
 
-static char *starting_folder(App *app)
-{
-    g_autofree char *saved = expand_path(app->config->folder);
-    if (*app->config->folder && g_file_test(saved, G_FILE_TEST_IS_DIR))
-        return g_steal_pointer(&saved);
-    const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
-    if (pictures && g_file_test(pictures, G_FILE_TEST_IS_DIR))
-        return g_strdup(pictures);
-    return g_strdup(g_get_home_dir());
-}
-
 static GtkWidget *build_top(App *app)
 {
     GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     GtkWidget *browse = gtk_button_new_with_mnemonic("_Browse…");
     gtk_widget_set_tooltip_text(browse,
-                                "Find a wallpaper; the rest of its folder is listed too");
+                                "Choose the folder your wallpapers are in");
     g_signal_connect_swapped(browse, "clicked", G_CALLBACK(on_browse), app);
     box_add(top, browse);
     app->location = label_new(PANGO_ELLIPSIZE_MIDDLE);
@@ -806,7 +810,10 @@ static GtkWidget *build_bottom(App *app)
 
     app->mode = choice_new(mode_labels, "How to place the image", on_option, app);
     box_add(bottom, app->mode);
-    app->color = color_new("Background color", on_option, app);
+    GtkWidget *color_label = gtk_label_new_with_mnemonic("Pick a back_ground color:");
+    box_add(bottom, color_label);
+    app->color = color_new("Shown wherever the image doesn't cover the screen", on_option, app);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(color_label), app->color);
     box_add(bottom, app->color);
     app->status = label_new(PANGO_ELLIPSIZE_END);
     box_add(bottom, app->status);
@@ -852,11 +859,11 @@ static void on_activate(GtkApplication *application, gpointer data)
 #endif
     gtk_widget_set_visible(app->output, app->screens->len > 1);
 
+    /* Only ever open the folder the user chose. */
+    g_autofree char *folder = expand_path(app->config->folder);
+    if (*app->config->folder && g_file_test(folder, G_FILE_TEST_IS_DIR))
+        open_folder(app, folder);
     show_saved(app);
-    if (!app->folder) {
-        g_autofree char *folder = starting_folder(app);
-        open_folder(app, folder, NULL);
-    }
     gtk_widget_grab_focus(app->grid);
     gtk_window_present(GTK_WINDOW(app->window));
 }
@@ -875,6 +882,9 @@ G_MODULE_EXPORT int run_window(Config *config, const char *backend)
     app.preview_pool =
         g_thread_pool_new_full(make_preview, &app, preview_job_free, 1, FALSE, NULL);
 
+    /* GTK 3 names windows after the program. Docks look for a desktop file with the
+     * same name, so use the one ours has. */
+    g_set_prgname(APP_ID);
     app.application = gtk_application_new(APP_ID, 0);
     g_signal_connect(app.application, "activate", G_CALLBACK(on_activate), &app);
     int status = g_application_run(G_APPLICATION(app.application), 0, NULL);

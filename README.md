@@ -69,6 +69,8 @@ mode = fit
 color = #000000
 ```
 
+- `folder` is the one the window lists. Browse sets it; Wayxpapr never looks for one
+  itself.
 - `*` means every display without a section of its own.
 - `mode` is `fill`, `fit`, `stretch`, `center`, `tile` or `solid`.
 - `backend` is `auto`, `x11`, `wayland` or `swaybg`. `auto` picks by session.
