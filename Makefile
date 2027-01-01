@@ -42,7 +42,11 @@ install: all
 	rm -f "$(LIBDIR)"/window-gtk*.so
 	install -d "$(LIBDIR)"
 	install -m755 $(WINDOWS) "$(LIBDIR)"
-	install -Dm644 io.github.wayxpapr.desktop "$(DESTDIR)$(PREFIX)/share/applications/io.github.wayxpapr.desktop"
+	install -d "$(DESTDIR)$(PREFIX)/share/applications"
+# The full path, because app launchers often don't have ~/.local/bin on their PATH.
+	sed 's|^Exec=.*|Exec="$(PREFIX)/bin/wayxpapr"|' io.github.wayxpapr.desktop \
+		> "$(DESTDIR)$(PREFIX)/share/applications/io.github.wayxpapr.desktop"
+	chmod 644 "$(DESTDIR)$(PREFIX)/share/applications/io.github.wayxpapr.desktop"
 
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/wayxpapr"
